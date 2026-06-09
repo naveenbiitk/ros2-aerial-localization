@@ -1,0 +1,17 @@
+Third-Party Notices
+===================
+
+Point-LIO ROS 2 port
+--------------------
+Repository: https://github.com/dfloreaa/point_lio_ros2
+Pinned revision: a8e2d0d5090af97ead8dd4fac3d37cf3dbb33ff7
+License: BSD
+
+Livox ROS Driver 2 message definitions
+--------------------------------------
+Repository: https://github.com/Livox-SDK/livox_ros_driver2
+Source revision: 13eb05e4e6dd7a765b934d0c5fd6236676a57b49
+License: MIT
+
+Only CustomMsg and CustomPoint definitions are retained locally.
+

@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>aerial_bringup</name>
+  <version>0.1.0</version>
+  <description>Launch and configuration for the ROS 2 aerial autonomy stack.</description>
+  <maintainer email="37117375+naveenbiitk@users.noreply.github.com">Naveen Balaji</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>rosbag2_transport</exec_depend>
+  <exec_depend>livox_pointcloud_adapter</exec_depend>
+  <exec_depend>gnss_localization</exec_depend>
+  <exec_depend>map_relocalization</exec_depend>
+  <exec_depend>point_lio</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
