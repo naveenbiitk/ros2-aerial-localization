@@ -90,6 +90,20 @@ source install/setup.bash
 ros2 launch aerial_bringup garage_dataset.launch.py
 ```
 
+Start the pipeline and the saved SLAM RViz view together:
+
+```bash
+ros2 launch aerial_bringup garage_dataset.launch.py rviz:=true
+```
+
+Use the map relocalization view:
+
+```bash
+ros2 launch aerial_bringup garage_dataset.launch.py \
+  rviz:=true \
+  rviz_config:=$(ros2 pkg prefix aerial_bringup)/share/aerial_bringup/rviz/relocalization.rviz
+```
+
 Custom assets can be supplied directly:
 
 ```bash
@@ -120,4 +134,3 @@ colcon test-result --verbose
 ```
 
 See [NOTICE](NOTICE) for third-party licenses and links.
-
