@@ -14,6 +14,93 @@ and PCD map relocalization.
 - Ported a BNO08x I2C IMU node from `rospy` to `rclpy`.
 - Validated a 203,592-message dataset end to end.
 
+## Results
+
+![Point cloud of a tall building with the drone's estimated path in cyan](docs/media/building_run_front.jpg)
+
+*Map and path (cyan) from a Point-LIO run on a Jetson Orin Nano, using a
+recorded drone flight along a building facade. Colour shows laser return
+intensity.*
+
+| Recording | Platform | Length | Outcome |
+|---|---|---:|---|
+| Building flight 1 | Drone | 8 min 21 s | Tracks the full flight in 3 of 3 runs |
+| Building flight 2 | Drone | 8 min 21 s | Tracks about 400 s, then diverges |
+| Garage top deck | Cart | 3 min 7 s | Closes the loop in 7 of 7 runs with `lidar_meas_cov: 0.001` |
+
+### Building flight against RTK GPS
+
+Position error over a path of about 238 m, after rigid SE(3) alignment without
+scale. These numbers are preliminary.
+
+| Run | RMSE | Horizontal RMSE | Vertical RMSE | Maximum |
+|---|---:|---:|---:|---:|
+| 1 | 1.53 m | 0.89 m | 1.24 m | 4.58 m |
+| 2 | 1.53 m | 0.89 m | 1.24 m | 4.58 m |
+| 3 | 1.53 m | 0.89 m | 1.24 m | 4.58 m |
+
+With yaw-only alignment, the RMSE is 1.63 to 1.76 m. The recording does not say
+whether the RTK solution was fixed, and the two heights differ by a few metres
+near the ground, so part of the error may come from the reference.
+
+<img src="docs/media/building_height_vs_rtk.png" width="640" alt="Height over time: Point-LIO estimate and RTK GPS reference">
+
+### Garage: one setting removes a doubled map
+
+![Start of the run in red and end of the run in cyan, before and after the change](docs/media/garage_before_after.jpg)
+
+*Top view of the same area at the start (red) and end (cyan) of the run. White
+means they line up.*
+
+| | `lidar_meas_cov: 0.01` | `lidar_meas_cov: 0.001` |
+|---|---:|---:|
+| Runs | 1 | 7, with other settings varied |
+| Horizontal RMSE against GNSS | 4.56 m | 0.45 to 0.55 m |
+| Gap between start and end of the path | 11.2 m | 0.02 to 1.05 m |
+
+The reference here is ordinary GNSS, not RTK, so this shows agreement between
+two paths, not absolute accuracy. GNSS height drifted by about 8 m and is not
+scored. The 0.02 m result and the right-hand image also used a 0.5 m point
+filter instead of the default 0.1 m; all three runs with that filter gave the
+same path.
+
+![Garage map with the cart's path in cyan](docs/media/garage_run.jpg)
+
+### Load on the Jetson Orin Nano
+
+Recordings were played at normal speed in the MAXN_SUPER power mode. CPU is the
+highest process average seen; 100% is one core.
+
+| Recording | Point filter | Point-LIO CPU | Peak memory |
+|---|---:|---:|---:|
+| Building flight 1 | 0.1 m | 82% | 555 MB |
+| Garage | 0.1 m | 89% | 621 MB |
+| Garage | 0.5 m | 60% | 180 MB |
+
+### Earlier maps
+
+![Orbit around a building point cloud](docs/media/archive_building_a_orbit.gif)
+
+| | |
+|---|---|
+| ![Second building](docs/media/archive_building_b.jpg) | ![First building from above](docs/media/archive_building_a_top.jpg) |
+
+[Orbit video](docs/media/archive_building_a_orbit.mp4)
+
+*Rendered from maps made with Point-LIO on ROS 1 in 2023. They are not output of
+this ROS 2 pipeline.*
+
+### Known limits
+
+- Building flight 2 lost tracking with all five settings tried.
+- Point-LIO, GNSS and map relocalization run side by side. They are not fused.
+- Map relocalization is not reliable yet. In one garage run with
+  `lidar_meas_cov: 0.001` it never settled (final ICP fitness 8.8; lower is
+  better). In one run with 0.01 it settled only in about the last 45 seconds
+  (0.04 to 0.17). The cause is not known.
+- The building flights used separate run scripts that are not in this repository
+  yet, and the recordings are not public.
+
 ## Architecture
 
 ```mermaid
@@ -132,5 +219,12 @@ See [Technical Results](docs/RESULTS.md) and
 colcon test
 colcon test-result --verbose
 ```
+
+## Credits
+
+[Point-LIO](https://github.com/hku-mars/Point-LIO) is the work of its authors at
+the HKU MARS Lab. This repository uses the
+[ROS 2 port by dfloreaa](https://github.com/dfloreaa/point_lio_ros2) and adds the
+sensor adapter, relocalization, GNSS, IMU driver and launch packages.
 
 See [NOTICE](NOTICE) for third-party licenses and links.
