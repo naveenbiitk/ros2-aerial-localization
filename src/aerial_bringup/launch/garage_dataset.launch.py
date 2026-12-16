@@ -18,6 +18,15 @@ def generate_launch_description():
     map_arg = DeclareLaunchArgument('map_path', default_value=default_map)
     use_sim_time_arg = DeclareLaunchArgument('use_sim_time', default_value='true')
     start_bag_arg = DeclareLaunchArgument('start_bag', default_value='true')
+    rviz_arg = DeclareLaunchArgument('rviz', default_value='false')
+    rviz_config_arg = DeclareLaunchArgument(
+        'rviz_config',
+        default_value=PathJoinSubstitution([
+            FindPackageShare('aerial_bringup'),
+            'rviz',
+            'slam.rviz',
+        ]),
+    )
 
     point_lio_config = PathJoinSubstitution([
         FindPackageShare('aerial_bringup'),
@@ -98,14 +107,29 @@ def generate_launch_description():
         }],
     )
 
+    rviz = Node(
+        package='rviz2',
+        executable='rviz2',
+        name='rviz2',
+        output='screen',
+        arguments=['-d', LaunchConfiguration('rviz_config')],
+        parameters=[{
+            'use_sim_time': LaunchConfiguration('use_sim_time'),
+        }],
+        condition=IfCondition(LaunchConfiguration('rviz')),
+    )
+
     return LaunchDescription([
         bag_arg,
         map_arg,
         use_sim_time_arg,
         start_bag_arg,
+        rviz_arg,
+        rviz_config_arg,
         bag_play,
         adapter,
         point_lio,
         gnss,
         relocalization,
+        rviz,
     ])

@@ -5,7 +5,7 @@ Point-LIO ROS 2 port
 --------------------
 Repository: https://github.com/dfloreaa/point_lio_ros2
 Pinned revision: a8e2d0d5090af97ead8dd4fac3d37cf3dbb33ff7
-License: BSD
+License: GPL-2.0 (LICENSE file); its package.xml says BSD
 
 Livox ROS Driver 2 message definitions
 --------------------------------------
