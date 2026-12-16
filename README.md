@@ -28,6 +28,26 @@ intensity.*
 | Building flight 2 | Drone | 8 min 21 s | Tracks about 400 s, then diverges |
 | Garage top deck | Cart | 3 min 7 s | Closes the loop in 7 of 7 runs with `lidar_meas_cov: 0.001` |
 
+### Four facade flights in one map
+
+[![Coloured point cloud of a tall building turning through 360 degrees, with four flight paths](docs/media/facade_map_360.gif)](docs/media/facade_map_360.mp4)
+
+*One full turn around a map of 2.59 million points. Colour shows height and the
+lines are the estimated flight paths. Click for the
+[30 s video](docs/media/facade_map_360.mp4).*
+
+The map joins four recorded drone flights, each processed with Point-LIO on a
+Jetson Orin Nano. The flights were then aligned to each other offline with ICP;
+where they overlap, the median distance between surfaces is 5 to 6 cm. This shows how well
+the flights agree, not absolute accuracy, because there is no surveyed
+reference.
+
+- In these recordings the LiDAR driver had levelled the points by 30 degrees,
+  but not the IMU. Point-LIO diverged until `extrinsic_R` was corrected. That
+  configuration is not in this repository yet.
+- A partly scanned neighbouring building, fragments across the street and stray
+  points were removed. Gaps in the facade were not filled.
+
 ### Building flight against RTK GPS
 
 Position error over a path of about 238 m, after rigid SE(3) alignment without
