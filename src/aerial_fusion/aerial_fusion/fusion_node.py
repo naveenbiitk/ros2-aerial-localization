@@ -1,6 +1,7 @@
 """ROS 2 node around FusionCore."""
 from dataclasses import fields
 import json
+import math
 import os
 
 # The matrices are tiny. Threads only burn CPU that Point-LIO needs.
@@ -13,10 +14,11 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import NavSatFix
+from sensor_msgs.msg import Imu, NavSatFix
 from std_msgs.msg import String
 
-from aerial_fusion.core import FusionCore, matrix_to_quat, Params, valid_fix
+from aerial_fusion.core import (FusionCore, matrix_to_quat, Params, valid_fix,
+                                yaw_matrix)
 
 EARTH_RADIUS_M = 6378137.0
 
@@ -71,13 +73,17 @@ class FusionNode(Node):
         self.create_subscription(
             NavSatFix, topic('gnss_topic', '/ublox_fix').value,
             self.gnss_callback, sensor)
+        self.create_subscription(
+            Imu, topic('imu_topic', '/livox/imu').value,
+            self.imu_callback, sensor)
         self.create_timer(1.0, self.publish_status)
 
     def velocity_callback(self, msg):
         """Add aircraft velocity and publish the pose at its rate."""
         t = seconds(msg.header.stamp)
-        v = msg.vector
-        if self.core.add_velocity(t, (v.x, v.y, v.z)):
+        v = np.array([msg.vector.x, msg.vector.y, msg.vector.z])
+        if self.core.add_velocity(t, v):
+            v = yaw_matrix(self.core.yaw_jump) @ v
             self.publish(msg.header.stamp, t, v)
             self.publish_aiding(msg.header.stamp, t, v)
 
@@ -87,11 +93,31 @@ class FusionNode(Node):
         self.core.add_attitude(seconds(msg.header.stamp),
                                (q.x, q.y, q.z, q.w))
 
+    def imu_callback(self, msg):
+        """Add the angular rate, which shows sudden compass errors."""
+        w = msg.angular_velocity
+        before = self.core.counts['heading_jumps']
+        self.core.add_gyro(seconds(msg.header.stamp), (w.x, w.y, w.z))
+        if self.core.counts['heading_jumps'] > before:
+            self.report_heading('jumped')
+
+    def report_heading(self, what):
+        """Log a heading correction."""
+        self.get_logger().warning(
+            f'Aircraft heading {what}. Jumps removed: '
+            f'{np.degrees(self.core.yaw_jump):.0f} deg, map turned: '
+            f'{np.degrees(self.core.yaw_error):.0f} deg')
+
     def second_callback(self, msg):
         """Add the independent GNSS velocity."""
         v = msg.twist.twist.linear
+        before = self.core.counts['heading_fixes']
+        variance = max(msg.twist.covariance[0], msg.twist.covariance[7])
+        sigma = float(np.sqrt(variance)) if variance > 0 else 0.0
         self.core.add_second_velocity(seconds(msg.header.stamp),
-                                      (v.x, v.y, v.z))
+                                      (v.x, v.y, v.z), sigma)
+        if self.core.counts['heading_fixes'] > before:
+            self.report_heading('disagrees with GNSS')
 
     def lidar_callback(self, msg):
         """Add a LiDAR odometry pose."""
@@ -124,16 +150,15 @@ class FusionNode(Node):
         pose = self.core.pose(t)
         if pose is None:
             return
-        position, rotation, sigma = pose
-        q = matrix_to_quat(rotation)
-        for pub, frame, offset in (
-                (self.odom_pub, self.odom_frame, np.zeros(3)),
-                (self.map_pub, self.map_frame, self.core.offset)):
+        twist = pose[1].T @ velocity
+        for pub, frame, (p, rotation, sigma) in (
+                (self.odom_pub, self.odom_frame, pose),
+                (self.map_pub, self.map_frame, self.core.map_pose(t))):
+            q = matrix_to_quat(rotation)
             msg = Odometry()
             msg.header.stamp = stamp
             msg.header.frame_id = frame
             msg.child_frame_id = self.body_frame
-            p = position + offset
             msg.pose.pose.position.x = float(p[0])
             msg.pose.pose.position.y = float(p[1])
             msg.pose.pose.position.z = float(p[2])
@@ -142,10 +167,9 @@ class FusionNode(Node):
              msg.pose.pose.orientation.w) = (float(a) for a in q)
             for i in range(3):
                 msg.pose.covariance[7 * i] = float(sigma[i] ** 2)
-            body = rotation.T @ np.array([velocity.x, velocity.y, velocity.z])
-            msg.twist.twist.linear.x = float(body[0])
-            msg.twist.twist.linear.y = float(body[1])
-            msg.twist.twist.linear.z = float(body[2])
+            msg.twist.twist.linear.x = float(twist[0])
+            msg.twist.twist.linear.y = float(twist[1])
+            msg.twist.twist.linear.z = float(twist[2])
             pub.publish(msg)
 
     def publish_aiding(self, stamp, t, velocity):
@@ -153,11 +177,11 @@ class FusionNode(Node):
         rotation = self.core.lidar_rotation(t)
         if rotation is None or self.core.suspect_velocity:
             return
-        v = rotation.T @ np.array([velocity.x, velocity.y, velocity.z])
+        v = rotation.T @ velocity
         q = matrix_to_quat(rotation)
         msg = Odometry()
         msg.header.stamp = stamp
-        msg.header.frame_id = self.map_frame
+        msg.header.frame_id = self.odom_frame
         msg.child_frame_id = 'lidar_imu'
         (msg.pose.pose.orientation.x, msg.pose.pose.orientation.y,
          msg.pose.pose.orientation.z,
@@ -171,6 +195,8 @@ class FusionNode(Node):
         self.status_pub.publish(String(data=json.dumps({
             'state': self.core.state,
             'velocity_suspect': self.core.suspect_velocity,
+            'heading_jump_deg': round(math.degrees(self.core.yaw_jump), 1),
+            'map_turn_deg': round(math.degrees(self.core.yaw_error), 1),
             **self.core.counts})))
 
 

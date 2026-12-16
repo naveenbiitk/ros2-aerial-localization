@@ -154,3 +154,147 @@ def test_fix_validation():
     assert not valid_fix(0.0, 0.0)
     assert not valid_fix(float('nan'), -84.0)
     assert not valid_fix(33.0, -84.0, status=-1)
+
+
+def fly_with_compass(error_deg, end=90.0, gnss=None, second=None, drop=None,
+                     speed=1.0):
+    """Fly with a heading error error_deg(t). Return filter and track."""
+    core = FusionCore(Params(mount_ypr_deg=MOUNT))
+    body = ypr_to_matrix(30.0, 0.0, 0.0)
+    rot = FRAME.T @ body @ ypr_to_matrix(*MOUNT)
+    out = []
+    for k in range(int(end * 50)):
+        t = 100.0 + k * 0.02
+        p, v = (speed * a for a in truth(t - 100.0))
+        wrong = ypr_to_matrix(error_deg(t - 100.0), 0, 0)
+        core.add_attitude(t, matrix_to_quat(wrong @ body))
+        core.add_gyro(t, np.zeros(3))
+        core.add_velocity(t, wrong @ v)
+        core.add_second_velocity(t, v if second is None else second(t, v))
+        if k % 10 == 0:
+            core.add_gnss(t, p if gnss is None else gnss(t, p))
+        if k % 5 == 3 and not (drop and drop[0] < t - 100.0 < drop[1]):
+            core.add_lidar(t, FRAME.T @ p, matrix_to_quat(rot))
+        odom, world = core.pose(t), core.map_pose(t)
+        aid = core.lidar_rotation(t)
+        out.append(np.r_[t - 100.0, odom[0], world[0] - p,
+                         matrix_to_quat(odom[1]),
+                         np.linalg.norm(world[1] - body),
+                         np.nan if aid is None else
+                         np.degrees(np.arctan2(aid[1, 0], aid[0, 0]))])
+    return core, np.array(out)
+
+
+def test_wrong_compass_turns_only_the_map():
+    for error in (51.0, -51.0, 170.0):
+        for drop in (None, (22, 200)):
+            core, out = fly_with_compass(lambda t: error, drop=drop, speed=3.0)
+            assert core.counts['heading_fixes'] == 1
+            assert abs(np.degrees(core.yaw_error) + error) < 3.0
+            assert np.linalg.norm(np.diff(out[:, 1:4], axis=0),
+                                  axis=1).max() < 0.15  # no step in odom
+            assert np.abs(np.diff(out[:, 7:11], axis=0)).max() < 0.01
+            late = out[out[:, 0] > 40]
+            assert np.linalg.norm(late[:, 4:7], axis=1).max() < 3.0
+            assert late[:, 11].max() < 0.1
+
+
+def test_compass_that_corrects_itself_does_not_turn_the_output():
+    for ramp in (0.02, 0.3):
+        core, out = fly_with_compass(
+            lambda t: 50.0 * min(max(50.0 + ramp - t, 0.0), ramp) / ramp)
+        assert core.counts['heading_fixes'] == 1
+        assert core.counts['heading_jumps'] == 1
+        assert abs(np.degrees(core.yaw_jump + core.yaw_error)) < 4.0
+        assert np.abs(np.diff(out[:, 7:11], axis=0)).max() < 0.05
+        late = out[out[:, 0] > 40]
+        assert np.linalg.norm(late[:, 4:7], axis=1).max() < 3.0
+
+
+def test_compass_jump_never_reaches_point_lio():
+    _, out = fly_with_compass(lambda t: 51.0 if t > 10 else 0.0, end=15.0)
+    aid = out[:, 12]
+    assert np.nanmax(aid) - np.nanmin(aid) < 1.0
+    assert np.isfinite(aid[-100:]).all()
+
+
+def test_rolling_aircraft_is_not_a_compass_jump():
+    core = FusionCore(Params(mount_ypr_deg=MOUNT))
+    mount = ypr_to_matrix(*MOUNT)
+    for k in range(400):
+        t = k * 0.01
+        roll = 40.0 * np.sin(1.5 * t)
+        rate = np.radians([60.0 * np.cos(1.5 * t), 0, 0])
+        core.add_attitude(t, matrix_to_quat(ypr_to_matrix(20.0, 30.0, roll)))
+        core.add_gyro(t, mount.T @ rate)
+    assert core.counts['heading_jumps'] == 0 and core.heading_steady
+
+
+def test_wrong_gnss_velocity_alone_does_not_turn_the_map():
+    turn = ypr_to_matrix(40.0, 0, 0)
+    core, _ = fly_with_compass(lambda t: 0.0, second=lambda t, v: turn @ v)
+    assert core.counts['heading_fixes'] == 0
+
+
+def test_gnss_outlier_at_a_heading_fix_is_ignored():
+    core, out = fly_with_compass(
+        lambda t: 50.0,
+        gnss=lambda t, p: p + (500.0 if int(t * 5) % 7 == 0 else 0.0))
+    assert core.counts['heading_fixes'] == 1
+    assert np.linalg.norm(out[-1, 4:7]) < 2.0
+
+
+def test_good_compass_is_left_alone():
+    core, _ = fly_with_compass(lambda t: 5.0 * np.sin(0.1 * t))
+    assert core.yaw_jump == 0.0 and core.yaw_error == 0.0
+
+
+def test_gnss_position_must_confirm_the_heading_error():
+    turn = ypr_to_matrix(16.0, 0, 0)
+    small = ypr_to_matrix(2.0, 0, 0)
+    core, _ = fly_with_compass(lambda t: 0.0, speed=3.0,
+                               second=lambda t, v: turn @ v,
+                               gnss=lambda t, p: small @ p)
+    assert core.counts['heading_fixes'] == 0
+
+
+def test_gyro_gap_during_a_compass_jump():
+    core = FusionCore(Params(mount_ypr_deg=MOUNT))
+    headings = []
+    for k in range(600):
+        t = k * 0.01
+        core.add_attitude(t, matrix_to_quat(
+            ypr_to_matrix(50.0 if t > 3.1 else 0.0, 0, 0)))
+        if not 3.0 < t < 3.2:
+            core.add_gyro(t, np.zeros(3))
+        aid = core.lidar_rotation(t)
+        if aid is not None:
+            headings.append(np.degrees(np.arctan2(aid[1, 0], aid[0, 0])))
+    assert np.ptp(headings) < 1.0 and len(headings) > 350
+
+
+def test_long_gyro_gap_stops_the_aiding_for_a_while():
+    core = FusionCore(Params(mount_ypr_deg=MOUNT))
+    sent = []
+    for k in range(600):
+        t = k * 0.01
+        core.add_attitude(t, (0, 0, 0, 1))
+        if not 3.0 < t < 4.0:
+            core.add_gyro(t, np.zeros(3))
+        sent.append(core.lidar_rotation(t) is not None)
+    assert not any(sent[310:435]) and all(sent[450:])
+
+
+def test_late_scan_keeps_the_correction_of_its_own_time():
+    core, _ = fly_with_compass(lambda t: 51.0 if t > 10 else 0.0, end=11.5)
+    for t in (109.9, 111.4):
+        assert np.allclose(core._body_rotation(t), ypr_to_matrix(30.0, 0, 0),
+                           atol=1e-3)
+
+
+def test_heading_fix_keeps_the_height_and_gnss_smoothing():
+    def gnss(t, p):  # mostly wrong heights, too far away to be accepted
+        return p + np.array([0, 0, 100.0 if int(t * 5) % 10 > 2 else 0.0])
+    core, out = fly_with_compass(lambda t: 50.0, gnss=gnss)
+    assert core.counts['heading_fixes'] == 1
+    assert np.abs(out[:, 6]).max() < 1.0
