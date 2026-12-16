@@ -76,7 +76,7 @@ earlier version of the heading check.
 - On the same Point-LIO output, the heading check lowers the largest horizontal
   error of `/fused/odom` in flight 4 from 17.3 m to 2.2 m. It stayed inactive in
   flights 1 to 3.
-- In flight 4, `/fused/enu` is wrong by up to about 13 m until the drone has moved
+- In flight 4, `/fused/enu` is wrong by up to about 14 m until the drone has moved
   far enough to find the heading error, 62 s after the start. After 70 s the
   largest horizontal error is 2.2 m.
 
