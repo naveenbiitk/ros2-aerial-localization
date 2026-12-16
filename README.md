@@ -30,23 +30,29 @@ intensity.*
 
 ### Four facade flights in one map
 
-[![Coloured point cloud of a tall building turning through 360 degrees, with four flight paths](docs/media/facade_map_360.gif)](docs/media/facade_map_360.mp4)
+[![Coloured point cloud of a tall building turning through 360 degrees while four drone paths are drawn](docs/media/facade_map_360.gif)](docs/media/facade_map_360.mp4)
 
-*One full turn around a map of 2.59 million points. Colour shows height and the
-lines are the estimated flight paths. Click for the
+*One full turn around a map of 4.69 million points. Colour shows height. Dots
+and lines show the estimated flight paths. Click for the
 [30 s video](docs/media/facade_map_360.mp4).*
 
 The map joins four recorded drone flights, each processed with Point-LIO on a
-Jetson Orin Nano. The flights were then aligned to each other offline with ICP;
-where they overlap, the median distance between surfaces is 5 to 6 cm. This shows how well
-the flights agree, not absolute accuracy, because there is no surveyed
-reference.
+Jetson Orin Nano.
 
-- In these recordings the LiDAR driver had levelled the points by 30 degrees,
-  but not the IMU. Point-LIO diverged until `extrinsic_R` was corrected. That
+- **Height slips:** Point-LIO slid up or down the facade by about 2 m in one
+  flight and 4.4 m in another, although each run finished. An earlier version
+  of this map had those errors.
+- **Correction:** each flight was aligned over time, offline, to an older map of
+  the same building. Street, ledge, floor line and roof edge now agree to about
+  0.2 m between flights, except one ledge in flight 3 that is 0.7 m off.
+- **Filled areas:** about 3% of the points come from the older map.
+- **Accuracy:** this shows how well the flights agree. There is no surveyed
+  reference.
+- **Configuration:** the LiDAR driver had levelled the points by 30 degrees, but
+  not the IMU. Point-LIO diverged until `extrinsic_R` was corrected. That
   configuration is not in this repository yet.
-- A partly scanned neighbouring building, fragments across the street and stray
-  points were removed. Gaps in the facade were not filled.
+- **Clean-up:** a partly scanned neighbouring building and stray points were
+  removed.
 
 ### Building flight against RTK GPS
 
