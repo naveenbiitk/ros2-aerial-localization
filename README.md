@@ -25,7 +25,8 @@ intensity.*
 | Recording | Platform | Length | Outcome |
 |---|---|---:|---|
 | Building flight 1 | Drone | 8 min 21 s | Tracks the full flight in 3 of 3 runs |
-| Building flight 2 | Drone | 8 min 21 s | Tracks about 400 s, then diverges |
+| Building flight 2 | Drone | 8 min 21 s | Tracks the full flight in 3 of 3 runs after a LiDAR rotation fix |
+| Facade flights 1 to 4 | Drone | 2.5 to 16 min | All finish in 3 of 3 runs after the same fix, with height slips of 1 to 3 m |
 | Garage top deck | Cart | 3 min 7 s | Closes the loop in 7 of 7 runs with `lidar_meas_cov: 0.001` |
 
 ### Four facade flights in one map
@@ -49,8 +50,8 @@ Jetson Orin Nano.
 - **Accuracy:** this shows how well the flights agree. There is no surveyed
   reference.
 - **Configuration:** the LiDAR driver had levelled the points by 30 degrees, but
-  not the IMU. Point-LIO diverged until `extrinsic_R` was corrected. That
-  configuration is not in this repository yet.
+  not the IMU. Point-LIO diverged until `extrinsic_R` was corrected. See
+  [Keeping localization alive](docs/ROBUST_LOCALIZATION.md).
 - **Clean-up:** a partly scanned neighbouring building and stray points were
   removed.
 
@@ -118,14 +119,15 @@ this ROS 2 pipeline.*
 
 ### Known limits
 
-- Building flight 2 lost tracking with all five settings tried.
-- Point-LIO, GNSS and map relocalization run side by side. They are not fused.
+- On the facade flights, height still slips by 1 to 3 m, and poses can arrive
+  seconds late near the ground.
+- `aerial_fusion` fuses Point-LIO, aircraft velocity and GNSS. Map relocalization
+  is not part of it yet.
 - Map relocalization is not reliable yet. In one garage run with
   `lidar_meas_cov: 0.001` it never settled (final ICP fitness 8.8; lower is
   better). In one run with 0.01 it settled only in about the last 45 seconds
   (0.04 to 0.17). The cause is not known.
-- The building flights used separate run scripts that are not in this repository
-  yet, and the recordings are not public.
+- The recordings are not public.
 
 ## Architecture
 
@@ -149,6 +151,7 @@ flowchart LR
 | `livox_pointcloud_adapter` | C++ | Converts Livox packets to PointCloud2 with per-point timing |
 | `map_relocalization` | C++ | Loads a PCD map, runs ICP, and publishes `map -> odom` |
 | `gnss_localization` | Python | Publishes local ENU odometry and path |
+| `aerial_fusion` | Python | Fuses LiDAR odometry, aircraft velocity and GNSS, and rejects failures |
 | `bno08x_driver` | Python | Publishes BNO08x IMU, magnetic field, and diagnostics |
 | `aerial_bringup` | Python launch | Runs playback and the integrated localization pipeline |
 | `livox_ros_driver2` | ROS interfaces | Minimal attributed definitions for historical bags |
@@ -170,7 +173,7 @@ sudo apt install python3-colcon-common-extensions python3-vcstool
 git clone https://github.com/naveenbiitk/ros2-aerial-localization.git
 cd ros2-aerial-localization
 
-vcs import src < dependencies.repos
+vcs import . < dependencies.repos
 git -C src/third_party/point_lio_ros2 apply \
   ../../../patches/point_lio_ros2.patch
 
@@ -181,7 +184,8 @@ source install/setup.bash
 ```
 
 The patch removes an unused `pcl_ros` dependency from the selected Point-LIO
-port. It does not change the algorithm.
+port, fixes undefined behaviour and lost timestamp fractions, and adds an
+optional aircraft velocity input (`aiding.enable`, off by default).
 
 ## Dataset
 
@@ -201,6 +205,12 @@ The tested dataset contained 203,592 messages over 187.35 seconds.
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 launch aerial_bringup garage_dataset.launch.py
+```
+
+Replay a facade flight with fusion:
+
+```bash
+ros2 launch aerial_bringup facade_dataset.launch.py bag_path:=/path/to/rosbag2
 ```
 
 Start the pipeline and the saved SLAM RViz view together:
@@ -236,8 +246,9 @@ ros2 launch aerial_bringup garage_dataset.launch.py \
 | `/gnss/path` | `nav_msgs/msg/Path` |
 | `/map_to_odom` | `nav_msgs/msg/Odometry` |
 
-See [Technical Results](docs/RESULTS.md) and
-[Design Decisions](docs/DESIGN.md).
+See [Technical Results](docs/RESULTS.md),
+[Design Decisions](docs/DESIGN.md) and
+[Keeping localization alive on facade flights](docs/ROBUST_LOCALIZATION.md).
 
 ## Test
 
