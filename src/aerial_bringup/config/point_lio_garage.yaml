@@ -23,7 +23,7 @@
       satu_acc: 4.0
       satu_gyro: 45.0
       acc_norm: 1.0
-      lidar_meas_cov: 0.01
+      lidar_meas_cov: 0.001
       acc_cov_output: 500.0
       gyr_cov_output: 1000.0
       b_acc_cov: 0.0001
