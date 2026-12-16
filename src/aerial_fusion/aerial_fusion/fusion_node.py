@@ -49,6 +49,7 @@ class FusionNode(Node):
         self.body_frame = topic('body_frame', 'aircraft').value
         self.origin = None
         self.last_state = None
+        self.last_heading = (0, 0)
 
         self.odom_pub = self.create_publisher(Odometry, '/fused/odom', 50)
         self.map_pub = self.create_publisher(Odometry, '/fused/enu', 50)
@@ -96,28 +97,27 @@ class FusionNode(Node):
     def imu_callback(self, msg):
         """Add the angular rate, which shows sudden compass errors."""
         w = msg.angular_velocity
-        before = self.core.counts['heading_jumps']
         self.core.add_gyro(seconds(msg.header.stamp), (w.x, w.y, w.z))
-        if self.core.counts['heading_jumps'] > before:
-            self.report_heading('jumped')
 
-    def report_heading(self, what):
-        """Log a heading correction."""
+    def report_heading(self):
+        """Log new heading corrections."""
+        found = (self.core.counts['heading_jumps'],
+                 self.core.counts['heading_fixes'])
+        if found == self.last_heading:
+            return
+        self.last_heading = found
         self.get_logger().warning(
-            f'Aircraft heading {what}. Jumps removed: '
+            'Aircraft heading corrected. Jumps removed: '
             f'{np.degrees(self.core.yaw_jump):.0f} deg, map turned: '
             f'{np.degrees(self.core.yaw_error):.0f} deg')
 
     def second_callback(self, msg):
         """Add the independent GNSS velocity."""
         v = msg.twist.twist.linear
-        before = self.core.counts['heading_fixes']
         variance = max(msg.twist.covariance[0], msg.twist.covariance[7])
         sigma = float(np.sqrt(variance)) if variance > 0 else 0.0
         self.core.add_second_velocity(seconds(msg.header.stamp),
                                       (v.x, v.y, v.z), sigma)
-        if self.core.counts['heading_fixes'] > before:
-            self.report_heading('disagrees with GNSS')
 
     def lidar_callback(self, msg):
         """Add a LiDAR odometry pose."""
@@ -192,6 +192,7 @@ class FusionNode(Node):
 
     def publish_status(self):
         """Publish the state and counters as JSON."""
+        self.report_heading()
         self.status_pub.publish(String(data=json.dumps({
             'state': self.core.state,
             'velocity_suspect': self.core.suspect_velocity,
