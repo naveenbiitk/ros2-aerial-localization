@@ -26,6 +26,71 @@ index 75e0b30..d9beab3 100644
    pcl_conversions
    tf2_ros
    visualization_msgs
+diff --git a/include/IKFoM/IKFoM_toolkit/esekfom/esekfom.hpp b/include/IKFoM/IKFoM_toolkit/esekfom/esekfom.hpp
+index 742e117..9ba1cea 100644
+--- a/include/IKFoM/IKFoM_toolkit/esekfom/esekfom.hpp
++++ b/include/IKFoM/IKFoM_toolkit/esekfom/esekfom.hpp
+@@ -178,6 +178,20 @@ public:
+ 		}
+ 	}
+ 
++	// One linear update with residual z = measured - predicted and diagonal noise.
++	template <int m>
++	void update_linear(const Eigen::Matrix<scalar_type, m, n> &H, const Eigen::Matrix<scalar_type, m, 1> &z, double variance)
++	{
++		Eigen::Matrix<scalar_type, n, m> PHT = P_ * H.transpose();
++		Eigen::Matrix<scalar_type, m, m> S = H * PHT;
++		S.diagonal().array() += variance;
++		Eigen::Matrix<scalar_type, n, m> K = PHT * S.inverse();
++		Matrix<scalar_type, n, 1> dx_ = K * z;
++		x_.boxplus(dx_);
++		cov I_KH = cov::Identity() - K * H;
++		P_ = (I_KH * P_ * I_KH.transpose() + variance * K * K.transpose()).eval();
++	}
++
+ 	bool update_iterated_dyn_share_modified() {
+ 		dyn_share_modified<scalar_type> dyn_share;
+ 		state x_propagated = x_;
+diff --git a/include/ikd-Tree/ikd_Tree.cpp b/include/ikd-Tree/ikd_Tree.cpp
+index e8c4e86..a980721 100644
+--- a/include/ikd-Tree/ikd_Tree.cpp
++++ b/include/ikd-Tree/ikd_Tree.cpp
+@@ -189,6 +189,23 @@ void KD_TREE<PointType>::root_alpha(float &alpha_bal, float &alpha_del)
+     }
+ }
+ 
++// Replace the whole tree. The rebuild worker is stopped first, because
++// Build() frees nodes that the worker may still be reading.
++template <typename PointType>
++void KD_TREE<PointType>::Reset(PointVector point_cloud)
++{
++    stop_thread();
++    Rebuild_Ptr = nullptr;
++    rebuild_flag = false;
++    Rebuild_Logger.clear();
++    PointVector().swap(Rebuild_PCL_Storage);
++    PointVector().swap(Multithread_Points_deleted);
++    PointVector().swap(Points_deleted);
++    Build(point_cloud);
++    termination_flag = false;
++    start_thread();
++}
++
+ template <typename PointType>
+ void KD_TREE<PointType>::start_thread()
+ {
+diff --git a/include/ikd-Tree/ikd_Tree.h b/include/ikd-Tree/ikd_Tree.h
+index d4b302e..2419937 100644
+--- a/include/ikd-Tree/ikd_Tree.h
++++ b/include/ikd-Tree/ikd_Tree.h
+@@ -320,6 +320,7 @@ public:
+     {
+         downsample_size = downsample_param;
+     }
++    void Reset(PointVector point_cloud);
+     void InitializeKDTree(float delete_param = 0.5, float balance_param = 0.7, float box_length = 0.2);
+     int size();
+     int validnum();
 diff --git a/package.xml b/package.xml
 index 01ba0ff..735c21c 100644
 --- a/package.xml
@@ -38,3 +103,247 @@ index 01ba0ff..735c21c 100644
    <depend>pcl_conversions</depend> <!-- For PCL support -->
    <depend>visualization_msgs</depend> <!-- For visualization_msgs support -->
    <!-- <depend>livox_ros_driver2</depend> -->
+diff --git a/src/laserMapping.cpp b/src/laserMapping.cpp
+index b6d5f4a..1d35f5b 100644
+--- a/src/laserMapping.cpp
++++ b/src/laserMapping.cpp
+@@ -210,7 +210,7 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+         return;
+     }
+ 
+-    last_timestamp_lidar = msg->header.stamp.sec;
++    last_timestamp_lidar = get_time_sec(msg->header.stamp);
+ 
+     PointCloudXYZI::Ptr ptr(new PointCloudXYZI());
+     PointCloudXYZI::Ptr ptr_div(new PointCloudXYZI());
+@@ -358,6 +358,42 @@ void imu_cbk(const sensor_msgs::msg::Imu::SharedPtr msg_in) {
+     sig_buffer.notify_all();
+ }
+ 
++/*** Aircraft aiding: velocity in the IMU frame and IMU-to-ENU attitude ***/
++struct Aiding {
++    double t;
++    V3D velocity;
++    Eigen::Quaterniond attitude;
++};
++deque<Aiding> aiding_buffer;
++
++void aiding_cbk(const nav_msgs::msg::Odometry::SharedPtr msg) {
++    Aiding a;
++    a.t = get_time_sec(msg->header.stamp);
++    const auto &v = msg->twist.twist.linear;
++    const auto &q = msg->pose.pose.orientation;
++    a.velocity << v.x, v.y, v.z;
++    a.attitude = Eigen::Quaterniond(q.w, q.x, q.y, q.z);
++    if (!a.velocity.allFinite() || std::abs(a.attitude.norm() - 1.0) > 0.1) return;
++    if (!aiding_buffer.empty() && a.t <= aiding_buffer.back().t) return;
++    aiding_buffer.push_back(a);
++    while (aiding_buffer.size() > 500) aiding_buffer.pop_front();
++}
++
++bool aiding_at(double t, Aiding &out) {
++    double best = 0.06;  // seconds
++    for (const auto &a: aiding_buffer) {
++        if (std::abs(a.t - t) < best) {
++            best = std::abs(a.t - t);
++            out = a;
++        }
++    }
++    return best < 0.06;
++}
++
++V3D aiding_gravity(const Aiding &a, const M3D &rot) {
++    return -G_m_s2 * (rot * (a.attitude.normalized().toRotationMatrix().transpose() * V3D(0, 0, 1)));
++}
++
+ bool sync_packages(MeasureGroup &meas) {
+     if (!imu_en) {
+         if (!lidar_buffer.empty()) {
+@@ -414,7 +450,7 @@ bool sync_packages(MeasureGroup &meas) {
+     /*** push imu data, and pop from imu buffer ***/
+     if (p_imu->imu_need_init_) {
+         double imu_time = get_time_sec(imu_deque.front()->header.stamp);
+-        meas.imu.shrink_to_fit();
++        meas.imu.clear();
+         while ((!imu_deque.empty()) && (imu_time < lidar_end_time)) {
+             imu_time = get_time_sec(imu_deque.front()->header.stamp);
+             if (imu_time > lidar_end_time) break;
+@@ -426,7 +462,7 @@ bool sync_packages(MeasureGroup &meas) {
+         }
+     } else if (!init_map) {
+         double imu_time = get_time_sec(imu_deque.front()->header.stamp);
+-        meas.imu.shrink_to_fit();
++        meas.imu.clear();
+         meas.imu.emplace_back(imu_last_ptr);
+ 
+         while ((!imu_deque.empty()) && (imu_time < lidar_end_time)) {
+@@ -778,9 +814,17 @@ int main(int argc, char **argv) {
+     // if (p_pre->lidar_type == AVIA) {
+     //     sub_pcl_livox_ = nh->create_subscription<livox_ros_driver2::msg::CustomMsg>(lid_topic, 20, livox_pcl_cbk);
+     // } else {
+-    sub_pcl = nh->create_subscription<sensor_msgs::msg::PointCloud2>(lid_topic, rclcpp::SensorDataQoS(), standard_pcl_cbk);
++    sub_pcl = nh->create_subscription<sensor_msgs::msg::PointCloud2>(lid_topic, rclcpp::SensorDataQoS().keep_last(20), standard_pcl_cbk);
+     // }
+     auto sub_imu = nh->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 200000, imu_cbk);
++    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_aiding;
++    if (aiding_en) sub_aiding = nh->create_subscription<nav_msgs::msg::Odometry>(aiding_topic, 200, aiding_cbk);
++    if (aiding_en && (!use_imu_as_input || extrinsic_est_en)) {
++        RCLCPP_ERROR(logger, "Aiding needs use_imu_as_input and a fixed extrinsic. Aiding is off.");
++        aiding_en = false;
++    }
++    int aiding_bad_scans = 0;
++    struct { bool valid = false; M3D frame; V3D pos, bg; } healthy;
+ 
+     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudFullRes;
+     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudFullRes_body;
+@@ -877,6 +921,13 @@ int main(int argc, char **argv) {
+                         state_out.rot.normalize();
+                         state_out.acc = -rot_init.transpose() * state_out.gravity;
+                     }
++                    Aiding a;
++                    if (aiding_en && aiding_at(Measures.lidar_last_time, a)) {
++                        // in flight the mean acceleration is a poor gravity estimate
++                        state_in.gravity = aiding_gravity(a, state_in.rot.toRotationMatrix());
++                        state_in.vel = state_in.rot * a.velocity;
++                        RCLCPP_INFO(logger, "Aiding: started from aircraft attitude and velocity");
++                    }
+                     kf_input.change_x(state_in);
+                     kf_output.change_x(state_out);
+                 }
+@@ -933,8 +984,8 @@ int main(int argc, char **argv) {
+             t2 = omp_get_wtime();
+ 
+             /*** iterated state estimation ***/
+-            crossmat_list.reserve(feats_down_size);
+-            pbody_list.reserve(feats_down_size);
++            crossmat_list.resize(feats_down_size);
++            pbody_list.resize(feats_down_size);
+             // pbody_ext_list.reserve(feats_down_size);
+ 
+             for (size_t i = 0; i < feats_down_body->size(); i++) {
+@@ -1247,6 +1298,63 @@ int main(int argc, char **argv) {
+                 }
+             }
+ 
++            /*** aircraft velocity update, and local map restart after divergence ***/
++            bool map_restarted = false;
++            Aiding aid;
++            if (aiding_en && aiding_at(time_current, aid)) {
++                const M3D attitude = aid.attitude.normalized().toRotationMatrix();
++                M3D rot = kf_input.x_.rot.toRotationMatrix();
++                V3D residual = rot * aid.velocity - kf_input.x_.vel;
++                const bool finite = rot.allFinite() && kf_input.x_.pos.allFinite() && residual.allFinite();
++                if (finite && residual.norm() < 0.5 * aiding_restart_speed) {
++                    healthy.valid = true;
++                    healthy.frame = rot * attitude.transpose();
++                    healthy.pos = kf_input.x_.pos;
++                    healthy.bg = kf_input.x_.bg;
++                }
++                aiding_bad_scans = (!finite || residual.norm() > aiding_restart_speed) ? aiding_bad_scans + 1 : 0;
++                if (healthy.valid && (!finite || aiding_bad_scans >= aiding_restart_scans)) {
++                    // attitude and gyro bias may have diverged too: go back to the
++                    // last healthy alignment and the current aircraft attitude
++                    rot = healthy.frame * attitude;
++                    state_input s = kf_input.x_;
++                    s.rot = rot;
++                    s.rot.normalize();
++                    s.vel = rot * aid.velocity;
++                    if (!s.pos.allFinite()) s.pos = healthy.pos;
++                    s.bg = healthy.bg;
++                    s.ba.setZero();
++                    s.gravity = aiding_gravity(aid, rot);
++                    kf_input.change_x(s);
++                    kf_input.change_P(P_init);
++                    // place each point with the attitude at its own time
++                    for (int i = 0; i < feats_down_size; i++) {
++                        const PointType &pb = feats_down_body->points[i];
++                        const double tp = Measures.lidar_beg_time + pb.curvature / 1000.0;
++                        Aiding ap;
++                        const M3D r = aiding_at(tp, ap) ? M3D(healthy.frame * ap.attitude.normalized().toRotationMatrix()) : rot;
++                        const V3D p = r * (Lidar_R_wrt_IMU * V3D(pb.x, pb.y, pb.z) + Lidar_T_wrt_IMU)
++                                      + s.pos - s.vel * (time_current - tp);
++                        PointType &pw = feats_down_world->points[i];
++                        pw.x = p(0);
++                        pw.y = p(1);
++                        pw.z = p(2);
++                        pw.intensity = pb.intensity;
++                    }
++                    ikdtree.Reset(feats_down_world->points);
++                    map_restarted = true;
++                    aiding_bad_scans = 0;
++                    RCLCPP_WARN(logger, "Aiding: velocity error %.1f m/s, local map restarted", residual.norm());
++                } else if (finite) {
++                    Eigen::Matrix<double, 3, 24> H = Eigen::Matrix<double, 3, 24>::Zero();
++                    H.block<3, 3>(0, 12) = Eigen::Matrix3d::Identity();
++                    Eigen::Vector3d z = residual;
++                    // the aircraft and the LiDAR are apart, so turning adds velocity
++                    double sigma = aiding_sigma + 0.3 * input_in.gyro.norm();
++                    kf_input.update_linear<3>(H, z, sigma * sigma);
++                }
++            }
++
+             /******* Publish odometry downsample *******/
+             if (!publish_odometry_without_downsample) {
+                 publish_odometry(pubOdomAftMapped, tf_broadcaster);
+@@ -1255,7 +1363,7 @@ int main(int argc, char **argv) {
+             /*** add the feature points to map kdtree ***/
+             t3 = omp_get_wtime();
+ 
+-            if (feats_down_size > 4) {
++            if (feats_down_size > 4 && !map_restarted) {
+                 map_incremental();
+             }
+ 
+diff --git a/src/parameters.cpp b/src/parameters.cpp
+index 6ab2795..032721b 100644
+--- a/src/parameters.cpp
++++ b/src/parameters.cpp
+@@ -4,6 +4,10 @@ bool odom_only;
+ std::string odom_header_frame_id, odom_child_frame_id;
+ 
+ bool is_first_frame = true;
++bool aiding_en = false;
++double aiding_sigma = 0.2, aiding_restart_speed = 0.5;
++int aiding_restart_scans = 5;
++std::string aiding_topic = "/fused/aiding";
+ double lidar_end_time = 0.0, first_lidar_time = 0.0, time_con = 0.0;
+ double last_timestamp_lidar = -1.0, last_timestamp_imu = -1.0;
+ int pcd_index = 0;
+@@ -36,6 +40,11 @@ void readParameters(shared_ptr<rclcpp::Node> &nh) {
+     p_pre.reset(new Preprocess());
+ 
+     nh->declare_parameter<bool>("odom_only", false);
++    nh->declare_parameter<bool>("aiding.enable", false);
++    nh->declare_parameter<std::string>("aiding.topic", "/fused/aiding");
++    nh->declare_parameter<double>("aiding.sigma", 0.2);
++    nh->declare_parameter<double>("aiding.restart_speed", 0.5);
++    nh->declare_parameter<int>("aiding.restart_scans", 5);
+     nh->declare_parameter<std::string>("odom_header_frame_id", "camera_init");
+     nh->declare_parameter<std::string>("odom_child_frame_id", "aft_mapped");
+ 
+@@ -153,5 +162,10 @@ void readParameters(shared_ptr<rclcpp::Node> &nh) {
+     nh->get_parameter("runtime_pos_log_enable", runtime_pos_log);
+     nh->get_parameter("pcd_save.pcd_save_en", pcd_save_en);
+     nh->get_parameter("pcd_save.interval", pcd_save_interval);
++    nh->get_parameter("aiding.enable", aiding_en);
++    nh->get_parameter("aiding.topic", aiding_topic);
++    nh->get_parameter("aiding.sigma", aiding_sigma);
++    nh->get_parameter("aiding.restart_speed", aiding_restart_speed);
++    nh->get_parameter("aiding.restart_scans", aiding_restart_scans);
+ }
+ 
+diff --git a/src/parameters.h b/src/parameters.h
+index 03e0c96..abd6647 100644
+--- a/src/parameters.h
++++ b/src/parameters.h
+@@ -14,6 +14,10 @@ extern std::string odom_header_frame_id;
+ extern std::string odom_child_frame_id;
+ 
+ extern bool is_first_frame;
++extern bool aiding_en;
++extern double aiding_sigma, aiding_restart_speed;
++extern int aiding_restart_scans;
++extern std::string aiding_topic;
+ extern double lidar_end_time, first_lidar_time, time_con;
+ extern double last_timestamp_lidar, last_timestamp_imu;
+ extern int pcd_index;

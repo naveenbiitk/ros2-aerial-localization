@@ -11,8 +11,9 @@ line, and Livox tag while isolating the estimator from the driver format.
 
 ## Third-Party Isolation
 
-Point-LIO is imported with `vcstool` at a pinned commit. A small patch removes
-an unused dependency. Algorithm source is not mixed into maintained packages.
+Point-LIO is imported with `vcstool` at a pinned commit. A patch removes an
+unused dependency, fixes undefined behaviour and adds an optional velocity input.
+Algorithm source is not mixed into maintained packages.
 
 Only Livox interfaces required to deserialize recorded data are retained.
 
